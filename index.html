@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>火箭分級最佳化 Staging Optimizer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1020;color:#e8ecf8}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.55rem}h1 span{color:#ffb454;font-size:1rem}
+.sub{color:#aab4d4;line-height:1.6}.wrap{max-width:1100px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+@media(min-width:860px){.wrap{grid-template-columns:380px 1fr}.wide{grid-column:1/-1}}
+.card{background:#151c33;border:1px solid #2a3557;border-radius:14px;padding:16px}h2{font-size:1.05rem;margin:0 0 12px;color:#ffd28a}
+label{display:block;font-size:.88rem;color:#c6cdea;margin:12px 0 4px}input[type=range]{width:100%;accent-color:#ffb454}
+input[type=number],select{width:100%;padding:8px;border-radius:8px;border:1px solid #39466e;background:#0e1428;color:#fff}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.val{color:#ffb454;font-variant-numeric:tabular-nums}
+button{background:#ffb454;color:#221503;border:0;border-radius:9px;padding:9px 12px;font-weight:700;cursor:pointer;margin:3px 2px}
+button.ghost{background:#263257;color:#e8ecf8}canvas{width:100%;height:auto;background:#0e1428;border-radius:10px;display:block}
+table{width:100%;border-collapse:collapse;font-size:.86rem;font-variant-numeric:tabular-nums}th,td{padding:7px 5px;border-bottom:1px solid #2a3557;text-align:right}th:first-child,td:first-child{text-align:left}
+.big{font-size:1.7rem;font-weight:800;color:#7ee2a8}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stat{background:#0e1428;border-radius:10px;padding:11px}.stat small{color:#93a0c4;display:block}.warn{color:#ff9d9d}.ok{color:#7ee2a8}
+.stage{border:1px solid #2a3557;border-radius:10px;padding:10px;margin:9px 0}.formula{font-family:ui-monospace,monospace;background:#0e1428;padding:11px;border-radius:9px;overflow:auto;line-height:1.7;font-size:.86rem}
+footer{max-width:1100px;margin:auto;padding:0 16px 28px;color:#8d99bd;font-size:.83rem;line-height:1.6}
+</style></head><body>
+<header><h1>🚀 火箭分級最佳化 <span>Staging Optimizer</span></h1>
+<p class="sub">以 Lagrange 乘子解析求解多級火箭質量分配：在給定總 Δv 下最大化酬載分率。拖動滑桿即時比較最佳分配、等 Δv 分配與單級方案，並探索結構係數 ε 與比衝 I<sub>sp</sub> 的權衡曲面。</p></header>
+<main class="wrap">
+<section class="card"><h2>任務與級數</h2>
+<div><button data-preset="leo">LEO 兩級</button><button data-preset="gto" class="ghost">GTO 高能</button><button data-preset="saturn" class="ghost">三級登月級</button><button data-preset="ssto" class="ghost">SSTO 單級</button></div>
+<label>總 Δv 需求 <span class="val" id="dvVal"></span> m/s</label><input id="dv" type="range" min="1000" max="15000" step="50" value="9400">
+<label>酬載質量 <span class="val" id="payVal"></span> kg</label><input id="payload" type="range" min="10" max="50000" step="10" value="10000">
+<label>級數 <span class="val" id="nVal"></span></label><input id="nstage" type="range" min="1" max="4" step="1" value="2">
+<div id="stages"></div>
+<p class="sub">ε = 結構質量 ÷（結構＋推進劑），越小越好；I<sub>sp</sub> 越大排氣速度越高。級序由下（第 1 級）至上。</p>
+</section>
+<section class="card"><h2>最佳化結果</h2><div id="status"></div>
+<div class="grid" style="margin-top:10px">
+<div class="stat"><small>酬載分率 m<sub>L</sub>/m<sub>0</sub></small><div class="big" id="pf">—</div></div>
+<div class="stat"><small>起飛總質量 m<sub>0</sub></small><div class="big" id="gross">—</div></div>
+<div class="stat"><small>等 Δv 分配酬載分率</small><div class="big" id="pfEq" style="color:#8ecbff">—</div></div>
+<div class="stat"><small>最佳化增益</small><div class="big" id="gain" style="color:#ffb454">—</div></div>
+</div>
+<div style="overflow:auto;margin-top:12px"><table><thead><tr><th>級</th><th>Δv (m/s)</th><th>r = m<sub>上</sub>/m<sub>級</sub></th><th>級初質量 (kg)</th><th>推進劑 (kg)</th><th>結構 (kg)</th></tr></thead><tbody id="tbody"></tbody></table></div>
+<canvas id="bars" width="640" height="240" aria-label="各級 Δv 分配圖"></canvas>
+</section>
+<section class="card wide"><h2>ε × I<sub>sp</sub> 酬載分率曲面（各級相同參數）</h2>
+<canvas id="surface" width="720" height="380" aria-label="酬載分率熱圖"></canvas>
+<p class="sub" id="surfaceNote"></p>
+<div class="row"><div><label>曲面級數</label><select id="surfN"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></div>
+<div><label>敏感度</label><div id="sens" class="formula">—</div></div></div>
+</section>
+<section class="card wide"><h2>數學模型</h2><div class="formula">
+火箭方程式：Δv = I<sub>sp</sub>·g₀·ln(m₀/m<sub>f</sub>)，g₀ = 9.80665 m/s²<br>
+第 i 級：rᵢ = m<sub>i+1</sub>/mᵢ，Δvᵢ = v<sub>e,i</sub>·ln[1/(εᵢ+(1−εᵢ)rᵢ)]，酬載分率 = Π rᵢ<br>
+反解：rᵢ = (exp(−Δvᵢ/v<sub>e,i</sub>) − εᵢ)/(1−εᵢ)，可行上限 Δvᵢ &lt; v<sub>e,i</sub>·ln(1/εᵢ)<br>
+Lagrange 條件：d(ln rᵢ)/dΔvᵢ = −1/[v<sub>e,i</sub>(1−εᵢ·exp(Δvᵢ/v<sub>e,i</sub>))] = −λ（所有啟用級相同）<br>
+⇒ v<sub>e,i</sub>(1−εᵢ·exp(Δvᵢ/v<sub>e,i</sub>)) = k = 1/λ，以二分法解 k 使 ΣΔvᵢ = Δv<sub>總</sub>。
+</div><p class="sub">直覺：高 I<sub>sp</sub>、低 ε 的級應承擔更多 Δv；當某級的 v<sub>e</sub>(1−ε) 小於 k 時，該級在最佳解中不啟用（Δv=0）。模型忽略重力/大氣損失、推力與引擎質量隨推力的耦合、殘餘推進劑等，Δv 需求應已包含損失預算。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，僅供教學與概念探索；參數為示意近似，不構成任何工程設計、發射或安全建議。實際火箭設計須經專業分析與法規審查。</footer>
+<script>
+'use strict';
+const G0=9.80665;
+const rocketEquation=(isp,m0,mf)=>isp*G0*Math.log(m0/mf);
+const maxStageDv=(isp,eps)=>isp*G0*Math.log(1/eps);
+function rFromDv(dv,isp,eps){const ve=isp*G0;return (Math.exp(-dv/ve)-eps)/(1-eps);}
+function dvFromR(r,isp,eps){const ve=isp*G0;return ve*Math.log(1/(eps+(1-eps)*r));}
+/* Lagrange optimizer: stages=[{isp,eps}], totalDv. Returns allocation or {feasible:false}. */
+function optimize(stages,totalDv){
+  const maxDv=stages.reduce((s,st)=>s+maxStageDv(st.isp,st.eps),0);
+  if(!(totalDv>=0)||totalDv>=maxDv)return{feasible:false,maxDv,totalDv};
+  if(totalDv===0)return{feasible:true,maxDv,totalDv,payloadFraction:1,k:Math.max(...stages.map(s=>s.isp*G0*(1-s.eps))),stages:stages.map(s=>({...s,dv:0,r:1}))};
+  const dvForK=(st,k)=>{const ve=st.isp*G0;if(k>=ve*(1-st.eps))return 0;return ve*Math.log((1-k/ve)/st.eps);};
+  const sumForK=k=>stages.reduce((s,st)=>s+dvForK(st,k),0);
+  let lo=1e-9,hi=Math.max(...stages.map(s=>s.isp*G0*(1-s.eps)));
+  // sumForK decreasing in k; sum(lo)~maxDv>total, sum(hi)=0<total
+  for(let i=0;i<80;i++){const mid=(lo+hi)/2;if(sumForK(mid)>totalDv)lo=mid;else hi=mid;}
+  const k=(lo+hi)/2;
+  const out=stages.map(st=>{const dv=dvForK(st,k);return{...st,dv,r:rFromDv(dv,st.isp,st.eps),ve:st.isp*G0};});
+  // tiny residual correction on largest-dv stage keeps sum exact for display/tests
+  const resid=totalDv-out.reduce((s,x)=>s+x.dv,0);
+  if(Math.abs(resid)>1e-9){let j=0;out.forEach((x,i)=>{if(x.dv>out[j].dv)j=i;});out[j].dv+=resid;out[j].r=rFromDv(out[j].dv,out[j].isp,out[j].eps);}
+  const payloadFraction=out.reduce((p,x)=>p*x.r,1);
+  return{feasible:true,maxDv,totalDv,k,lambda:1/k,payloadFraction,stages:out};
+}
+function equalSplit(stages,totalDv){
+  const dv=totalDv/stages.length;
+  const out=stages.map(st=>({...st,dv,r:rFromDv(dv,st.isp,st.eps)}));
+  const feasible=out.every(x=>x.r>0);
+  return{feasible,totalDv,payloadFraction:feasible?out.reduce((p,x)=>p*x.r,1):NaN,stages:out};
+}
+/* Mass breakdown given payload (top). stages bottom->top with r. */
+function massBreakdown(opt,payload){
+  const n=opt.stages.length,M=new Array(n+1);M[n]=payload;
+  for(let i=n-1;i>=0;i--)M[i]=M[i+1]/opt.stages[i].r;
+  return opt.stages.map((st,i)=>{const stageMass=M[i]-M[i+1];return{...st,mInitial:M[i],mAbove:M[i+1],stageMass,propellant:stageMass*(1-st.eps),structure:stageMass*st.eps};});
+}
+function payloadFractionSurface(n,totalDv,epsList,ispList){
+  // identical stages => Lagrange optimum is the equal split (closed form)
+  return epsList.map(eps=>ispList.map(isp=>{
+    if(totalDv/n>=maxStageDv(isp,eps))return 0;
+    return Math.pow(rFromDv(totalDv/n,isp,eps),n);}));
+}
+/* Numerical sensitivities of ln(payload fraction) */
+function sensitivity(stages,totalDv){
+  const base=optimize(stages,totalDv);if(!base.feasible)return null;
+  const dIsp=stages.map((st,i)=>{const s2=stages.map((x,j)=>j===i?{...x,isp:x.isp+1}:x);const o=optimize(s2,totalDv);return o.feasible?(Math.log(o.payloadFraction)-Math.log(base.payloadFraction))*100:NaN;});
+  const dEps=stages.map((st,i)=>{const s2=stages.map((x,j)=>j===i?{...x,eps:Math.min(.99,x.eps+.01)}:x);const o=optimize(s2,totalDv);return o.feasible?(Math.log(o.payloadFraction)-Math.log(base.payloadFraction))*100:NaN;});
+  return{perIspSecPct:dIsp,perEpsPointPct:dEps};
+}
+const PRESETS={leo:{dv:9400,payload:10000,stages:[{isp:282,eps:.06},{isp:348,eps:.08}]},
+ gto:{dv:11800,payload:6000,stages:[{isp:282,eps:.06},{isp:348,eps:.07}]},
+ saturn:{dv:12500,payload:45000,stages:[{isp:263,eps:.08},{isp:421,eps:.09},{isp:421,eps:.11}]},
+ ssto:{dv:9400,payload:10000,stages:[{isp:450,eps:.08}]}};
+const $=id=>document.getElementById(id);
+const state={result:null,equal:null,masses:[]};
+let stageParams=PRESETS.leo.stages.map(s=>({...s}));
+function buildStageInputs(){
+  const n=+$('nstage').value;
+  while(stageParams.length<n)stageParams.push({isp:330,eps:.08});
+  stageParams=stageParams.slice(0,Math.max(n,stageParams.length));
+  $('stages').innerHTML=Array.from({length:n},(_,i)=>`<div class="stage"><b>第 ${i+1} 級</b>${i===0?'（最下）':i===n-1?'（最上）':''}
+   <label>I<sub>sp</sub> <span class="val" id="ispV${i}"></span> s</label><input id="isp${i}" type="range" min="200" max="500" step="1" value="${stageParams[i].isp}">
+   <label>結構係數 ε <span class="val" id="epsV${i}"></span></label><input id="eps${i}" type="range" min="0.02" max="0.25" step="0.005" value="${stageParams[i].eps}"></div>`).join('');
+  for(let i=0;i<n;i++){$(`isp${i}`).addEventListener('input',update);$(`eps${i}`).addEventListener('input',update);}
+}
+function fmt(x,d=0){return isFinite(x)?x.toLocaleString('zh-Hant',{maximumFractionDigits:d,minimumFractionDigits:d}):'—';}
+function drawBars(opt,eq){
+  const c=$('bars'),ctx=c.getContext&&c.getContext('2d');if(!ctx)return;
+  ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#aab4d4';ctx.font='13px system-ui';
+  ctx.fillText('各級 Δv 分配（橘=最佳化，藍=等分）',10,18);
+  const max=Math.max(...opt.stages.map(s=>s.dv),...eq.stages.map(s=>s.dv),1),n=opt.stages.length,bw=(c.width-60)/n;
+  opt.stages.forEach((s,i)=>{const x=40+i*bw,h=(c.height-70)*s.dv/max;
+    ctx.fillStyle='#ffb454';ctx.fillRect(x,c.height-40-h,bw*.36,h);
+    const h2=(c.height-70)*eq.stages[i].dv/max;ctx.fillStyle='#5aa2ff';ctx.fillRect(x+bw*.4,c.height-40-h2,bw*.36,h2);
+    ctx.fillStyle='#e8ecf8';ctx.fillText('第'+(i+1)+'級',x,c.height-20);ctx.fillText(fmt(s.dv),x,c.height-46-h);});
+}
+let surfCache={};
+function drawSurface(){
+  const n=+$('surfN').value,dv=+$('dv').value;
+  const epsList=[],ispList=[];for(let i=0;i<=24;i++)epsList.push(.02+i*(.23/24));for(let i=0;i<=28;i++)ispList.push(220+i*10);
+  const key=n+'_'+dv;const grid=surfCache[key]||(surfCache[key]=payloadFractionSurface(n,dv,epsList,ispList));state.surface={n,dv,epsList,ispList,grid};
+  const c=$('surface'),ctx=c.getContext&&c.getContext('2d');
+  const best=Math.max(...grid.flat());
+  $('surfaceNote').textContent=`Δv=${fmt(dv)} m/s、${n} 級相同參數時，圖面最佳酬載分率 ${(best*100).toFixed(2)}%（右下角：高 Isp、低 ε）。黑色 = 不可行（Δv 超過 vₑ·ln(1/ε) 上限）。橫軸 Isp 220–500 s，縱軸 ε 0.02（上）–0.25（下）。`;
+  if(!ctx)return;const W=c.width,H=c.height,L=54,B=34,T=12,R=12,cw=(W-L-R)/ispList.length,ch=(H-T-B)/epsList.length;
+  ctx.clearRect(0,0,W,H);
+  epsList.forEach((eps,i)=>ispList.forEach((isp,j)=>{const v=grid[i][j];
+    if(v<=0)ctx.fillStyle='#05070f';else{const t=Math.min(1,Math.log10(v*100+1)/Math.log10(best*100+1));ctx.fillStyle=`hsl(${260-220*t} 85% ${18+42*t}%)`;}
+    ctx.fillRect(L+j*cw,T+i*ch,cw+1,ch+1);}));
+  ctx.fillStyle='#c6cdea';ctx.font='12px system-ui';
+  [220,300,380,460].forEach(v=>ctx.fillText(v+'s',L+(v-220)/10*cw-8,H-14));
+  [.02,.1,.18,.25].forEach(v=>ctx.fillText('ε '+v.toFixed(2),2,T+(v-.02)/.23*(H-T-B)+4));
+  // marker for stage-1 params
+  const s0=stageParams[0],mx=L+(s0.isp-220)/280*(W-L-R),my=T+(s0.eps-.02)/.23*(H-T-B);
+  ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(Math.max(L,Math.min(W-R,mx)),Math.max(T,Math.min(H-B,my)),7,0,7);ctx.stroke();
+}
+function update(){
+  const n=+$('nstage').value,dv=+$('dv').value,payload=+$('payload').value;
+  $('dvVal').textContent=fmt(dv);$('payVal').textContent=fmt(payload);$('nVal').textContent=n;
+  for(let i=0;i<n;i++){stageParams[i]={isp:+$(`isp${i}`).value,eps:+$(`eps${i}`).value};
+    $(`ispV${i}`).textContent=stageParams[i].isp;$(`epsV${i}`).textContent=stageParams[i].eps.toFixed(3);}
+  const stages=stageParams.slice(0,n),opt=optimize(stages,dv),eq=equalSplit(stages,dv);
+  state.result=opt;state.equal=eq;
+  if(!opt.feasible){
+    $('status').innerHTML=`<span class="warn">⚠️ 不可行：總 Δv ${fmt(dv)} m/s 超過理論上限 ${fmt(opt.maxDv)} m/s（Σ vₑ·ln(1/ε)）。請提高 Isp、降低 ε 或增加級數。</span>`;
+    $('pf').textContent=$('gross').textContent=$('pfEq').textContent=$('gain').textContent='—';$('tbody').innerHTML='';state.masses=[];
+  }else{
+    const masses=massBreakdown(opt,payload);state.masses=masses;
+    $('status').innerHTML=`<span class="ok">✓ 可行</span>　Lagrange k = ${fmt(opt.k)} m/s，λ = ${opt.lambda.toExponential(3)} s/m；理論上限 ${fmt(opt.maxDv)} m/s。`;
+    $('pf').textContent=(opt.payloadFraction*100).toFixed(3)+'%';
+    $('gross').textContent=fmt(payload/opt.payloadFraction)+' kg';
+    $('pfEq').textContent=eq.feasible?(eq.payloadFraction*100).toFixed(3)+'%':'不可行';
+    $('gain').textContent=eq.feasible?(((opt.payloadFraction/eq.payloadFraction)-1)*100).toFixed(2)+'%':'—';
+    $('tbody').innerHTML=masses.map((m,i)=>`<tr><td>第 ${i+1} 級</td><td>${fmt(m.dv)}</td><td>${m.r.toFixed(4)}</td><td>${fmt(m.mInitial)}</td><td>${fmt(m.propellant)}</td><td>${fmt(m.structure)}</td></tr>`).join('')
+      +`<tr><td>酬載</td><td>—</td><td>—</td><td>${fmt(payload)}</td><td>—</td><td>—</td></tr>`;
+    drawBars(opt,eq);
+    const sens=sensitivity(stages,dv);
+    $('sens').innerHTML=sens?stages.map((s,i)=>`第${i+1}級：Isp +1s → 酬載分率 ${sens.perIspSecPct[i]>=0?'+':''}${sens.perIspSecPct[i].toFixed(2)}%；ε +0.01 → ${sens.perEpsPointPct[i].toFixed(2)}%`).join('<br>'):'—';
+  }
+  drawSurface();
+}
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{
+  const p=PRESETS[b.dataset.preset];$('dv').value=p.dv;$('payload').value=p.payload;$('nstage').value=p.stages.length;
+  stageParams=p.stages.map(s=>({...s}));buildStageInputs();update();
+}));
+['dv','payload'].forEach(id=>$(id).addEventListener('input',update));
+$('nstage').addEventListener('change',()=>{buildStageInputs();update();});
+$('surfN').addEventListener('change',drawSurface);
+buildStageInputs();update();
+window.__app={G0,rocketEquation,maxStageDv,rFromDv,dvFromR,optimize,equalSplit,massBreakdown,payloadFractionSurface,sensitivity,PRESETS,state,update};
+</script></body></html>
